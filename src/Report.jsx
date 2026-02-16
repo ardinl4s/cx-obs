@@ -170,20 +170,17 @@ Sat 09:00 PM,85,89,62,189
 Sat 10:00 PM,83,87,84,223
 Sat 11:00 PM,106,93,109,272`;
 
-const DAYS_ORDER = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
-const DAYS_FULL = {Mon:"Monday",Tue:"Tuesday",Wed:"Wednesday",Thu:"Thursday",Fri:"Friday",Sat:"Saturday",Sun:"Sunday"};
+const DAYS_ORDER=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const DAYS_FULL={Mon:"Monday",Tue:"Tuesday",Wed:"Wednesday",Thu:"Thursday",Fri:"Friday",Sat:"Saturday",Sun:"Sunday"};
+
+const SHIFTS=[
+  {name:"Shift 1 (Graveyard)",range:"12 AM – 8 AM",hours:[0,1,2,3,4,5,6,7],color:"#6366f1",accent:"#eef2ff",border:"#c7d2fe"},
+  {name:"Shift 2 (Day)",range:"8 AM – 4 PM",hours:[8,9,10,11,12,13,14,15],color:"#0891b2",accent:"#ecfeff",border:"#a5f3fc"},
+  {name:"Shift 3 (Swing)",range:"4 PM – 12 AM",hours:[16,17,18,19,20,21,22,23],color:"#7c3aed",accent:"#f5f3ff",border:"#ddd6fe"},
+];
 
 function hourToIndex(t){const m=t.match(/(\d+):00\s(AM|PM)/);if(!m)return 0;let h=parseInt(m[1]);if(m[2]==="AM"&&h===12)h=0;else if(m[2]==="PM"&&h!==12)h+=12;return h;}
-
-function parseData(){
-  return RAW.trim().split("\n").map(l=>{
-    const m=l.match(/^(\w+)\s(.+?),(\d+),(\d+),(\d+),(\d+)$/);
-    if(!m)return null;
-    const day=m[1],time=m[2],hour=hourToIndex(time);
-    return{day,time,hour,sent:+m[3],closed:+m[4],newConvos:+m[5],received:+m[6],totalActivity:+m[3]+ +m[4]+ +m[5]+ +m[6]};
-  }).filter(Boolean);
-}
-
+function parseData(){return RAW.trim().split("\n").map(l=>{const m=l.match(/^(\w+)\s(.+?),(\d+),(\d+),(\d+),(\d+)$/);if(!m)return null;const day=m[1],time=m[2],hour=hourToIndex(time);return{day,time,hour,sent:+m[3],closed:+m[4],newConvos:+m[5],received:+m[6]};}).filter(Boolean);}
 function fmt(n){return n.toLocaleString();}
 
 const METRICS=[
@@ -209,14 +206,34 @@ export default function Report(){
   const rows=useMemo(()=>parseData(),[]);
 
   const daySummary=useMemo(()=>{
-    const m={};DAYS_ORDER.forEach(d=>{m[d]={sent:0,closed:0,newConvos:0,received:0,totalActivity:0};});
-    rows.forEach(r=>{m[r.day].sent+=r.sent;m[r.day].closed+=r.closed;m[r.day].newConvos+=r.newConvos;m[r.day].received+=r.received;m[r.day].totalActivity+=r.totalActivity;});
-    return DAYS_ORDER.map(d=>({day:d,...m[d]}));
+    const m={};DAYS_ORDER.forEach(d=>{m[d]={sent:0,closed:0,newConvos:0,received:0};});
+    rows.forEach(r=>{m[r.day].sent+=r.sent;m[r.day].closed+=r.closed;m[r.day].newConvos+=r.newConvos;m[r.day].received+=r.received;});
+    return DAYS_ORDER.map(d=>({day:d,...m[d],demand:m[d].newConvos+m[d].received}));
   },[rows]);
 
-  const demandRanking=useMemo(()=>[...daySummary].map(d=>({...d,demand:d.newConvos+d.received})).sort((a,b)=>a.demand-b.demand),[daySummary]);
+  const demandRanking=useMemo(()=>[...daySummary].sort((a,b)=>a.demand-b.demand),[daySummary]);
   const avgDemand=useMemo(()=>demandRanking.reduce((s,d)=>s+d.demand,0)/7,[demandRanking]);
 
+  // Shift-level analysis
+  const shiftByDay=useMemo(()=>{
+    return DAYS_ORDER.map(day=>{
+      const dayRows=rows.filter(r=>r.day===day);
+      const shifts=SHIFTS.map(s=>{
+        const hrs=dayRows.filter(r=>s.hours.includes(r.hour));
+        return{
+          ...s,
+          newConvos:hrs.reduce((t,r)=>t+r.newConvos,0),
+          received:hrs.reduce((t,r)=>t+r.received,0),
+          sent:hrs.reduce((t,r)=>t+r.sent,0),
+          closed:hrs.reduce((t,r)=>t+r.closed,0),
+          demand:hrs.reduce((t,r)=>t+r.newConvos+r.received,0),
+        };
+      });
+      return{day,shifts};
+    });
+  },[rows]);
+
+  // Window analysis
   const windowAnalysis=useMemo(()=>{
     const wins=[
       {name:"Dead Zone",range:"1 PM – 8 PM",hours:[13,14,15,16,17,18,19],color:"#059669",accent:"#ecfdf5"},
@@ -226,18 +243,12 @@ export default function Report(){
     ];
     return wins.map(w=>{
       const slots=rows.filter(r=>w.hours.includes(r.hour));
-      return{...w,
-        totalNew:slots.reduce((s,r)=>s+r.newConvos,0),
-        totalRecv:slots.reduce((s,r)=>s+r.received,0),
-        totalSent:slots.reduce((s,r)=>s+r.sent,0),
-        totalClosed:slots.reduce((s,r)=>s+r.closed,0),
-      };
+      return{...w,totalNew:slots.reduce((s,r)=>s+r.newConvos,0),totalRecv:slots.reduce((s,r)=>s+r.received,0),totalSent:slots.reduce((s,r)=>s+r.sent,0),totalClosed:slots.reduce((s,r)=>s+r.closed,0)};
     });
   },[rows]);
 
-  const backlogData=useMemo(()=>daySummary.map(d=>({day:d.day,backlog:d.received-d.sent,received:d.received,sent:d.sent})),[daySummary]);
-
-  const dayHourly=useMemo(()=>rows.filter(r=>r.day===selectedDay).sort((a,b)=>a.hour-b.hour).map(r=>({...r,label:r.time})),[rows,selectedDay]);
+  const backlogData=useMemo(()=>daySummary.map(d=>({day:d.day,backlog:d.received-d.sent})),[daySummary]);
+  const dayHourly=useMemo(()=>rows.filter(r=>r.day===selectedDay).sort((a,b)=>a.hour-b.hour).map(r=>({...r,label:r.time,demand:r.newConvos+r.received})),[rows,selectedDay]);
 
   const heatColor=(val,max)=>{
     const r=max>0?val/max:0;
@@ -249,26 +260,36 @@ export default function Report(){
     return{bg:"#f87171",text:"#fff"};
   };
 
+  // Find the quietest shift+day combos for day-off targeting
+  const shiftDayCombos=useMemo(()=>{
+    const combos=[];
+    shiftByDay.forEach(sd=>{
+      sd.shifts.forEach(s=>{
+        combos.push({day:sd.day,shift:s.name,range:s.range,demand:s.demand,newConvos:s.newConvos,received:s.received});
+      });
+    });
+    return combos.sort((a,b)=>a.demand-b.demand);
+  },[shiftByDay]);
+
   const tabs=[
     {id:"overview",label:"Overview"},
+    {id:"shifts",label:"Shift Breakdown"},
     {id:"heatmap",label:"Heatmap"},
     {id:"hourly",label:"Hourly Drill-Down"},
     {id:"dayoff",label:"Recommendation"},
   ];
 
   return(
-    <div style={{fontFamily:"'DM Sans','Nunito Sans',system-ui,sans-serif",background:"#fafbfc",color:"#1e293b",minHeight:"100vh",padding:"28px 24px",maxWidth:1100,margin:"0 auto"}}>
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap');
-      `}</style>
+    <div style={{fontFamily:"'DM Sans','Nunito Sans',system-ui,sans-serif",background:"#fafbfc",color:"#1e293b",minHeight:"100vh",padding:"28px 24px",maxWidth:1120,margin:"0 auto"}}>
+      <style>{`@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap');`}</style>
 
-      {/* Letterhead */}
-      <div style={{marginBottom:32,paddingBottom:20,borderBottom:"2px solid #e2e8f0"}}>
+      {/* Header */}
+      <div style={{marginBottom:30,paddingBottom:20,borderBottom:"2px solid #e2e8f0"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
           <div>
             <div style={{fontSize:11,fontWeight:600,color:"#94a3b8",letterSpacing:2,textTransform:"uppercase",marginBottom:6}}>Lucky Fours — Customer Experience</div>
             <h1 style={{fontSize:24,fontWeight:700,color:"#0f172a",lineHeight:1.2,marginBottom:4}}>Agent Scheduling & Day-Off Analysis</h1>
-            <p style={{fontSize:13,color:"#64748b",lineHeight:1.5}}>Manila timezone (UTC+8) · Based on Intercom activity data across 168 hourly windows</p>
+            <p style={{fontSize:13,color:"#64748b",lineHeight:1.5}}>Manila timezone (UTC+8) · 6 agents across 3×8hr shifts · Intercom data · 168 hourly data points</p>
           </div>
           <div style={{textAlign:"right",fontSize:12,color:"#94a3b8",lineHeight:1.8}}>
             <div style={{fontWeight:600,color:"#475569"}}>Prepared by Ardin</div>
@@ -277,12 +298,23 @@ export default function Report(){
         </div>
       </div>
 
+      {/* Team structure callout */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:22}}>
+        {SHIFTS.map((s,i)=>(
+          <div key={i} style={{background:s.accent,border:`1px solid ${s.border}`,borderRadius:8,padding:"12px 14px",borderLeft:`3px solid ${s.color}`}}>
+            <div style={{fontSize:10,fontWeight:700,color:s.color,letterSpacing:1,marginBottom:2}}>{s.name.toUpperCase()}</div>
+            <div style={{fontSize:14,fontWeight:700,color:"#0f172a"}}>{s.range} Manila</div>
+            <div style={{fontSize:11,color:"#64748b",marginTop:2}}>2 agents on duty</div>
+          </div>
+        ))}
+      </div>
+
       {/* Tabs */}
-      <div style={{display:"flex",gap:1,marginBottom:24,background:"#f1f5f9",borderRadius:8,padding:3,width:"fit-content"}}>
+      <div style={{display:"flex",gap:1,marginBottom:24,background:"#f1f5f9",borderRadius:8,padding:3,width:"fit-content",flexWrap:"wrap"}}>
         {tabs.map(t=>(
           <button key={t.id} onClick={()=>setTab(t.id)} style={{
-            padding:"8px 20px",fontSize:12,fontWeight:600,fontFamily:"inherit",
-            border:"none",borderRadius:6,cursor:"pointer",transition:"all 0.15s",
+            padding:"8px 18px",fontSize:12,fontWeight:600,fontFamily:"inherit",
+            border:"none",borderRadius:6,cursor:"pointer",
             background:tab===t.id?"#fff":"transparent",
             color:tab===t.id?"#0f172a":"#94a3b8",
             boxShadow:tab===t.id?"0 1px 3px rgba(0,0,0,0.06)":"none",
@@ -290,23 +322,22 @@ export default function Report(){
         ))}
       </div>
 
-      {/* ════════ OVERVIEW ════════ */}
+      {/* ═══ OVERVIEW ═══ */}
       {tab==="overview"&&(<div>
-        {/* Summary */}
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:20,marginBottom:20}}>
           <h2 style={{fontSize:15,fontWeight:700,color:"#0f172a",marginBottom:10}}>What we're looking at</h2>
           <p style={{fontSize:13,lineHeight:1.8,color:"#475569"}}>
-            I've broken down our Intercom activity into Manila time to see when our customers are actually reaching out versus when our agents are active. The goal is to identify which day has the lowest customer demand so we can introduce a day off without meaningfully impacting response times. I'm ranking by <strong style={{color:"#0f172a"}}>customer demand</strong> (new conversations + messages received) rather than total activity — because agent output metrics like replies and closures drop when we're understaffed, which makes busy hours look quiet. Demand is the signal we can't control, so that's what should drive the decision.
+            I've mapped our Intercom activity data to Manila time to understand when customers are actually reaching out versus when our 6 agents are active across 3 shifts. The goal is to figure out which day has the lowest customer demand so we can introduce a regular day off rotation without impacting response times. I'm ranking by <strong style={{color:"#0f172a"}}>customer demand</strong> (new conversations + messages received) rather than total activity — agent output like replies and closures naturally drops when staffing is lower, which would make busy hours look artificially quiet. Demand is the metric we can't control, so that's what should drive this decision.
           </p>
         </div>
 
-        {/* KPI strip */}
+        {/* KPIs */}
         <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:10,marginBottom:20}}>
           {[
-            {label:"Lowest Demand",value:demandRanking[0].day,sub:`${fmt(demandRanking[0].demand)} inbound · ${((1-demandRanking[0].demand/avgDemand)*100).toFixed(0)}% below avg`,color:"#059669",bg:"#ecfdf5",border:"#a7f3d0"},
+            {label:"Lowest Demand Day",value:demandRanking[0].day,sub:`${fmt(demandRanking[0].demand)} inbound · ${((1-demandRanking[0].demand/avgDemand)*100).toFixed(0)}% below avg`,color:"#059669",bg:"#ecfdf5",border:"#a7f3d0"},
             {label:"Second Lowest",value:demandRanking[1].day,sub:`${fmt(demandRanking[1].demand)} inbound · ${((1-demandRanking[1].demand/avgDemand)*100).toFixed(0)}% below avg`,color:"#0d9488",bg:"#f0fdfa",border:"#99f6e4"},
             {label:"Highest Demand",value:demandRanking[6].day,sub:`${fmt(demandRanking[6].demand)} inbound`,color:"#dc2626",bg:"#fef2f2",border:"#fecaca"},
-            {label:"Dead Zone (Manila)",value:"1–8 PM",sub:"Lowest customer activity window",color:"#7c3aed",bg:"#f5f3ff",border:"#ddd6fe"},
+            {label:"Dead Zone (Manila)",value:"1–8 PM",sub:"Lowest customer activity every day",color:"#7c3aed",bg:"#f5f3ff",border:"#ddd6fe"},
           ].map((k,i)=>(
             <div key={i} style={{background:k.bg,border:`1px solid ${k.border}`,borderRadius:10,padding:"14px 16px"}}>
               <div style={{fontSize:9,textTransform:"uppercase",letterSpacing:2,color:k.color,fontWeight:700,marginBottom:6,opacity:0.7}}>{k.label}</div>
@@ -316,10 +347,10 @@ export default function Report(){
           ))}
         </div>
 
-        {/* Manila time windows */}
+        {/* Time windows */}
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:20,marginBottom:20}}>
           <h3 style={{fontSize:14,fontWeight:700,color:"#0f172a",marginBottom:4}}>Manila Time Windows</h3>
-          <p style={{fontSize:12,color:"#94a3b8",marginBottom:16}}>How customer demand and agent activity map across the day in our agents' timezone.</p>
+          <p style={{fontSize:12,color:"#94a3b8",marginBottom:16}}>Customer demand and agent activity mapped across the day in our agents' timezone.</p>
           <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:10}}>
             {windowAnalysis.map((w,i)=>(
               <div key={i} style={{background:w.accent,borderRadius:8,padding:14,borderLeft:`3px solid ${w.color}`}}>
@@ -336,15 +367,13 @@ export default function Report(){
           </div>
         </div>
 
-        {/* Charts row */}
+        {/* Charts */}
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginBottom:20}}>
           <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
             <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:12}}>Customer Demand by Day</h3>
             <ResponsiveContainer width="100%" height={210}>
-              <BarChart data={[...daySummary].sort((a,b)=>DAYS_ORDER.indexOf(a.day)-DAYS_ORDER.indexOf(b.day))} barCategoryGap="18%">
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9"/>
-                <XAxis dataKey="day" tick={{fill:"#64748b",fontSize:11}} axisLine={{stroke:"#e2e8f0"}}/>
-                <YAxis tick={{fill:"#94a3b8",fontSize:9}} axisLine={{stroke:"#e2e8f0"}}/>
+              <BarChart data={daySummary} barCategoryGap="18%">
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9"/><XAxis dataKey="day" tick={{fill:"#64748b",fontSize:11}} axisLine={{stroke:"#e2e8f0"}}/><YAxis tick={{fill:"#94a3b8",fontSize:9}} axisLine={{stroke:"#e2e8f0"}}/>
                 <Tooltip content={<TT/>}/>
                 <Bar dataKey="newConvos" name="New Conversations" stackId="a" fill="#7c3aed" radius={[0,0,0,0]}/>
                 <Bar dataKey="received" name="Messages Received" stackId="a" fill="#60a5fa" radius={[3,3,0,0]}/>
@@ -357,9 +386,7 @@ export default function Report(){
             <p style={{fontSize:10,color:"#94a3b8",marginBottom:10}}>Positive = more coming in than going out.</p>
             <ResponsiveContainer width="100%" height={195}>
               <BarChart data={backlogData} barCategoryGap="22%">
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9"/>
-                <XAxis dataKey="day" tick={{fill:"#64748b",fontSize:11}} axisLine={{stroke:"#e2e8f0"}}/>
-                <YAxis tick={{fill:"#94a3b8",fontSize:9}} axisLine={{stroke:"#e2e8f0"}}/>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9"/><XAxis dataKey="day" tick={{fill:"#64748b",fontSize:11}} axisLine={{stroke:"#e2e8f0"}}/><YAxis tick={{fill:"#94a3b8",fontSize:9}} axisLine={{stroke:"#e2e8f0"}}/>
                 <Tooltip content={<TT/>}/>
                 <Bar dataKey="backlog" name="Backlog Gap" radius={[4,4,0,0]}>
                   {backlogData.map((e,i)=>(<Cell key={i} fill={e.backlog>2500?"#ef4444":e.backlog>2000?"#f59e0b":"#10b981"}/>))}
@@ -369,21 +396,18 @@ export default function Report(){
           </div>
         </div>
 
-        {/* Full table */}
+        {/* Full demand table */}
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
           <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:12}}>Full Breakdown — Ranked by Customer Demand</h3>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-            <thead>
-              <tr style={{borderBottom:"2px solid #e2e8f0"}}>
-                {["Day","New Convos","Received","Demand Total","Sent","Closed","Backlog","vs Avg"].map(h=>(
-                  <th key={h} style={{padding:"8px 10px",textAlign:h==="Day"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
-                ))}
-              </tr>
-            </thead>
+            <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+              {["Day","New Convos","Received","Demand Total","Sent","Closed","Backlog","vs Avg"].map(h=>(
+                <th key={h} style={{padding:"8px 10px",textAlign:h==="Day"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
+              ))}
+            </tr></thead>
             <tbody>
               {demandRanking.map((d,i)=>{
                 const diff=((d.demand/avgDemand-1)*100).toFixed(1);
-                const bl=d.received-d.sent;
                 return(
                   <tr key={d.day} style={{borderBottom:"1px solid #f1f5f9",background:i===0?"#f0fdf4":i===6?"#fef2f2":"#fff"}}>
                     <td style={{padding:"10px",fontWeight:700,color:i===0?"#059669":"#0f172a"}}>
@@ -396,7 +420,7 @@ export default function Report(){
                     <td style={{padding:"10px",textAlign:"right",fontWeight:700,color:"#0f172a"}}>{fmt(d.demand)}</td>
                     <td style={{padding:"10px",textAlign:"right",color:"#059669"}}>{fmt(d.sent)}</td>
                     <td style={{padding:"10px",textAlign:"right",color:"#d97706"}}>{fmt(d.closed)}</td>
-                    <td style={{padding:"10px",textAlign:"right",color:bl>2500?"#dc2626":"#f59e0b",fontWeight:500}}>{fmt(bl)}</td>
+                    <td style={{padding:"10px",textAlign:"right",color:d.received-d.sent>2500?"#dc2626":"#f59e0b",fontWeight:500}}>{fmt(d.received-d.sent)}</td>
                     <td style={{padding:"10px",textAlign:"right",fontWeight:600,color:+diff<-5?"#059669":+diff>5?"#dc2626":"#d97706"}}>{+diff>0?"+":""}{diff}%</td>
                   </tr>
                 );
@@ -406,15 +430,78 @@ export default function Report(){
         </div>
       </div>)}
 
-      {/* ════════ HEATMAP ════════ */}
+      {/* ═══ SHIFT BREAKDOWN ═══ */}
+      {tab==="shifts"&&(<div>
+        <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18,marginBottom:18}}>
+          <h3 style={{fontSize:14,fontWeight:700,color:"#0f172a",marginBottom:4}}>Demand by Shift × Day</h3>
+          <p style={{fontSize:12,color:"#94a3b8",marginBottom:16}}>Shows which shift on which day carries the least load — useful for identifying where a day off has the smallest impact on each pair of agents.</p>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+            <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+              <th style={{padding:"8px 10px",textAlign:"left",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>Day</th>
+              {SHIFTS.map(s=>(<th key={s.name} colSpan={2} style={{padding:"8px 10px",textAlign:"center",color:s.color,fontWeight:700,fontSize:9,textTransform:"uppercase",letterSpacing:1,borderBottom:`2px solid ${s.color}`}}>{s.name.replace(" (","  ·  ").replace(")","")}</th>))}
+            </tr>
+            <tr style={{borderBottom:"1px solid #e2e8f0"}}>
+              <th></th>
+              {SHIFTS.map(s=>(
+                <>{<th key={s.name+"n"} style={{padding:"4px 8px",textAlign:"right",color:"#94a3b8",fontSize:8,fontWeight:600}}>NEW</th>}<th key={s.name+"r"} style={{padding:"4px 8px",textAlign:"right",color:"#94a3b8",fontSize:8,fontWeight:600}}>DEMAND</th></>
+              ))}
+            </tr>
+            </thead>
+            <tbody>
+              {shiftByDay.map(sd=>(
+                <tr key={sd.day} style={{borderBottom:"1px solid #f1f5f9"}}>
+                  <td style={{padding:"9px 10px",fontWeight:700,color:"#0f172a"}}>{DAYS_FULL[sd.day]}</td>
+                  {sd.shifts.map((s,si)=>{
+                    const allDemands=shiftByDay.flatMap(x=>x.shifts.filter((_,idx)=>idx===si).map(sh=>sh.demand));
+                    const minD=Math.min(...allDemands);
+                    const isLowest=s.demand===minD;
+                    return(
+                      <>{<td key={s.name+"n"} style={{padding:"9px 8px",textAlign:"right",color:"#7c3aed",fontSize:11}}>{s.newConvos}</td>}
+                      <td key={s.name+"d"} style={{padding:"9px 8px",textAlign:"right",fontWeight:700,color:isLowest?"#059669":"#0f172a",background:isLowest?"#f0fdf4":"transparent",borderRadius:4}}>{fmt(s.demand)}{isLowest&&<span style={{marginLeft:4,fontSize:7,color:"#059669"}}>LOW</span>}</td></>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Quietest shift-day combos */}
+        <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
+          <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>10 Quietest Shift-Day Windows</h3>
+          <p style={{fontSize:11,color:"#94a3b8",marginBottom:12}}>These are the shift-day combinations where pulling 1 of 2 agents would have the least customer impact.</p>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+            <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+              {["#","Day","Shift","Hours","New Convos","Received","Demand"].map(h=>(
+                <th key={h} style={{padding:"6px 10px",textAlign:h==="Day"||h==="Shift"||h==="Hours"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
+              ))}
+            </tr></thead>
+            <tbody>
+              {shiftDayCombos.slice(0,10).map((c,i)=>(
+                <tr key={i} style={{borderBottom:"1px solid #f1f5f9",background:i<3?"#f0fdf4":"#fff"}}>
+                  <td style={{padding:"8px 10px",textAlign:"right",fontWeight:700,color:i<3?"#059669":"#94a3b8"}}>#{i+1}</td>
+                  <td style={{padding:"8px 10px",fontWeight:600,color:"#0f172a"}}>{DAYS_FULL[c.day]}</td>
+                  <td style={{padding:"8px 10px",color:"#64748b"}}>{c.shift}</td>
+                  <td style={{padding:"8px 10px",color:"#94a3b8",fontSize:10}}>{c.range}</td>
+                  <td style={{padding:"8px 10px",textAlign:"right",color:"#7c3aed"}}>{c.newConvos}</td>
+                  <td style={{padding:"8px 10px",textAlign:"right",color:"#2563eb"}}>{c.received}</td>
+                  <td style={{padding:"8px 10px",textAlign:"right",fontWeight:700,color:i<3?"#059669":"#0f172a"}}>{fmt(c.demand)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>)}
+
+      {/* ═══ HEATMAP ═══ */}
       {tab==="heatmap"&&(<div>
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14,flexWrap:"wrap",gap:8}}>
             <div>
               <h3 style={{fontSize:14,fontWeight:700,color:"#0f172a",marginBottom:2}}>Activity Heatmap — Manila Time</h3>
-              <p style={{fontSize:10,color:"#94a3b8"}}>Colour intensity = volume. Toggle metrics below.</p>
+              <p style={{fontSize:10,color:"#94a3b8"}}>Colour intensity = volume. Shift boundaries marked.</p>
             </div>
-            <div style={{display:"flex",gap:4}}>
+            <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
               {METRICS.map(m=>(
                 <button key={m.key} onClick={()=>setHeatMetric(m.key)} style={{
                   padding:"5px 12px",fontSize:10,fontWeight:600,fontFamily:"inherit",
@@ -427,39 +514,37 @@ export default function Report(){
             </div>
           </div>
           <div style={{fontSize:10,color:"#94a3b8",marginBottom:10,fontStyle:"italic"}}>{METRICS.find(m=>m.key===heatMetric)?.desc}</div>
-
           {(()=>{
-            const allVals=rows.map(r=>r[heatMetric]);
-            const maxVal=Math.max(...allVals);
+            const allVals=rows.map(r=>r[heatMetric]);const maxVal=Math.max(...allVals);
             return(
               <div style={{overflowX:"auto"}}>
               <table style={{borderCollapse:"separate",borderSpacing:2,width:"100%",fontSize:10}}>
-                <thead>
-                  <tr>
-                    <th style={{padding:"4px 8px",textAlign:"left",color:"#94a3b8",fontSize:9,fontWeight:600,position:"sticky",left:0,background:"#fff",zIndex:1}}>Manila</th>
-                    {DAYS_ORDER.map(d=>(<th key={d} style={{padding:"4px 8px",textAlign:"center",color:"#475569",fontWeight:700,fontSize:11}}>{d}</th>))}
-                  </tr>
-                </thead>
+                <thead><tr>
+                  <th style={{padding:"4px 8px",textAlign:"left",color:"#94a3b8",fontSize:9,fontWeight:600,position:"sticky",left:0,background:"#fff",zIndex:1}}>Manila</th>
+                  <th style={{padding:"4px 4px",textAlign:"left",color:"#94a3b8",fontSize:8,position:"sticky",left:50,background:"#fff",zIndex:1}}>Shift</th>
+                  {DAYS_ORDER.map(d=>(<th key={d} style={{padding:"4px 8px",textAlign:"center",color:"#475569",fontWeight:700,fontSize:11}}>{d}</th>))}
+                </tr></thead>
                 <tbody>
                   {Array.from({length:24},(_,i)=>{
+                    const shift=SHIFTS.find(s=>s.hours.includes(i));
+                    const isShiftStart=shift?.hours[0]===i;
                     const isQuiet=i>=13&&i<=19;
                     return(
-                      <tr key={i}>
-                        <td style={{padding:"3px 8px",color:isQuiet?"#059669":"#94a3b8",whiteSpace:"nowrap",fontSize:9,fontWeight:isQuiet?700:400,position:"sticky",left:0,background:"#fff",zIndex:1,borderRight:"1px solid #f1f5f9"}}>
-                          {i.toString().padStart(2,"0")}:00{isQuiet&&i===13?" ← quiet":""}
+                      <tr key={i} style={{borderTop:isShiftStart?`2px solid ${shift?.color}30`:"none"}}>
+                        <td style={{padding:"3px 8px",color:isQuiet?"#059669":"#94a3b8",whiteSpace:"nowrap",fontSize:9,fontWeight:isQuiet?700:400,position:"sticky",left:0,background:"#fff",zIndex:1}}>
+                          {i.toString().padStart(2,"0")}:00
+                        </td>
+                        <td style={{padding:"3px 4px",fontSize:7,color:shift?.color,fontWeight:600,position:"sticky",left:50,background:"#fff",zIndex:1,whiteSpace:"nowrap"}}>
+                          {isShiftStart?shift?.name.split("(")[1]?.replace(")",""):""}
                         </td>
                         {DAYS_ORDER.map(day=>{
                           const slot=rows.find(r=>r.day===day&&r.hour===i);
                           if(!slot)return<td key={day}>-</td>;
-                          const val=slot[heatMetric];
-                          const c=heatColor(val,maxVal);
-                          return(
-                            <td key={day} title={`${day} ${slot.time}: ${val}`} style={{
-                              padding:"3px 5px",textAlign:"center",fontWeight:600,fontFamily:"'DM Mono',monospace",
-                              background:c.bg,color:c.text,borderRadius:4,fontSize:10,
-                              border:"1px solid #f8fafc",
-                            }}>{val}</td>
-                          );
+                          const val=slot[heatMetric];const c=heatColor(val,maxVal);
+                          return(<td key={day} title={`${day} ${slot.time}: ${val}`} style={{
+                            padding:"3px 5px",textAlign:"center",fontWeight:600,fontFamily:"'DM Mono',monospace",
+                            background:c.bg,color:c.text,borderRadius:4,fontSize:10,border:"1px solid #f8fafc",
+                          }}>{val}</td>);
                         })}
                       </tr>
                     );
@@ -469,10 +554,8 @@ export default function Report(){
               </div>
             );
           })()}
-
-          {/* Legend */}
           <div style={{display:"flex",gap:10,marginTop:12,fontSize:9,alignItems:"center",justifyContent:"center"}}>
-            {[{label:"Low",bg:"#f0fdf4",text:"#166534"},{label:"Moderate",bg:"#dcfce7",text:"#15803d"},{label:"Medium",bg:"#fef9c3",text:"#854d0e"},{label:"Elevated",bg:"#fed7aa",text:"#9a3412"},{label:"High",bg:"#fecaca",text:"#991b1b"},{label:"Peak",bg:"#f87171",text:"#fff"}].map((l,i)=>(
+            {[{label:"Low",bg:"#f0fdf4"},{label:"Moderate",bg:"#dcfce7"},{label:"Medium",bg:"#fef9c3"},{label:"Elevated",bg:"#fed7aa"},{label:"High",bg:"#fecaca"},{label:"Peak",bg:"#f87171"}].map((l,i)=>(
               <div key={i} style={{display:"flex",alignItems:"center",gap:3}}>
                 <div style={{width:14,height:14,borderRadius:3,background:l.bg,border:"1px solid #e2e8f0"}}/>
                 <span style={{color:"#64748b"}}>{l.label}</span>
@@ -480,13 +563,12 @@ export default function Report(){
             ))}
           </div>
         </div>
-
         <div style={{background:"#f0fdf4",border:"1px solid #a7f3d0",borderRadius:8,padding:14,marginTop:14,fontSize:12,lineHeight:1.8,color:"#166534"}}>
-          <strong>The pattern in Manila time:</strong> Customer activity peaks from 12 AM – 6 AM Manila (daytime for our customers' markets). It drops sharply after 1 PM and stays low until around 8 PM. The 1 PM – 8 PM window is where we have the most room to reduce coverage without impacting response times.
+          <strong>Pattern:</strong> Customer activity peaks from 12 AM – 6 AM Manila (daytime in customer markets). It drops sharply after 1 PM and stays low until around 8 PM. The Shift 2 (Day) and Shift 3 (Swing) agents see dramatically less inbound traffic than Shift 1 (Graveyard) agents.
         </div>
       </div>)}
 
-      {/* ════════ HOURLY DRILL-DOWN ════════ */}
+      {/* ═══ HOURLY ═══ */}
       {tab==="hourly"&&(<div>
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18,marginBottom:16}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
@@ -516,63 +598,58 @@ export default function Report(){
             </ComposedChart>
           </ResponsiveContainer>
         </div>
-
-        {/* Top demand hours */}
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
-          <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>Top 10 Highest Demand Hours Across the Week</h3>
+          <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>Top 10 Highest Demand Hours</h3>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-            <thead>
-              <tr style={{borderBottom:"2px solid #e2e8f0"}}>
-                {["#","Day","Hour (Manila)","New Convos","Received","Demand Total","Sent","Closure Gap"].map(h=>(
-                  <th key={h} style={{padding:"6px 8px",textAlign:h==="Day"||h==="Hour (Manila)"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {[...rows].sort((a,b)=>(b.newConvos+b.received)-(a.newConvos+a.received)).slice(0,10).map((h,i)=>(
-                <tr key={i} style={{borderBottom:"1px solid #f1f5f9"}}>
-                  <td style={{padding:"8px",textAlign:"right",color:"#dc2626",fontWeight:700}}>{i+1}</td>
-                  <td style={{padding:"8px",fontWeight:600,color:"#0f172a"}}>{h.day}</td>
-                  <td style={{padding:"8px",color:"#64748b"}}>{h.time}</td>
-                  <td style={{padding:"8px",textAlign:"right",color:"#7c3aed",fontWeight:500}}>{h.newConvos}</td>
-                  <td style={{padding:"8px",textAlign:"right",color:"#2563eb",fontWeight:500}}>{h.received}</td>
-                  <td style={{padding:"8px",textAlign:"right",fontWeight:700,color:"#0f172a"}}>{h.newConvos+h.received}</td>
-                  <td style={{padding:"8px",textAlign:"right",color:"#059669"}}>{h.sent}</td>
-                  <td style={{padding:"8px",textAlign:"right",color:h.received-h.sent>200?"#dc2626":"#f59e0b",fontWeight:500}}>{h.received>h.sent?`+${h.received-h.sent}`:h.received-h.sent}</td>
-                </tr>
+            <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+              {["#","Day","Hour","Shift","New Convos","Received","Demand"].map(h=>(
+                <th key={h} style={{padding:"6px 8px",textAlign:h==="Day"||h==="Hour"||h==="Shift"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
               ))}
+            </tr></thead>
+            <tbody>
+              {[...rows].sort((a,b)=>(b.newConvos+b.received)-(a.newConvos+a.received)).slice(0,10).map((h,i)=>{
+                const shift=SHIFTS.find(s=>s.hours.includes(h.hour));
+                return(
+                  <tr key={i} style={{borderBottom:"1px solid #f1f5f9"}}>
+                    <td style={{padding:"8px",textAlign:"right",color:"#dc2626",fontWeight:700}}>{i+1}</td>
+                    <td style={{padding:"8px",fontWeight:600,color:"#0f172a"}}>{h.day}</td>
+                    <td style={{padding:"8px",color:"#64748b"}}>{h.time}</td>
+                    <td style={{padding:"8px",color:shift?.color,fontSize:10,fontWeight:500}}>{shift?.name.split("(")[1]?.replace(")","")}</td>
+                    <td style={{padding:"8px",textAlign:"right",color:"#7c3aed",fontWeight:500}}>{h.newConvos}</td>
+                    <td style={{padding:"8px",textAlign:"right",color:"#2563eb",fontWeight:500}}>{h.received}</td>
+                    <td style={{padding:"8px",textAlign:"right",fontWeight:700,color:"#0f172a"}}>{fmt(h.newConvos+h.received)}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>)}
 
-      {/* ════════ RECOMMENDATION ════════ */}
+      {/* ═══ RECOMMENDATION ═══ */}
       {tab==="dayoff"&&(<div>
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:22,marginBottom:18}}>
           <h2 style={{fontSize:16,fontWeight:700,color:"#0f172a",marginBottom:14}}>My Recommendation</h2>
           <p style={{fontSize:13,lineHeight:1.9,color:"#475569",marginBottom:16}}>
-            Based on the data, I'm proposing we introduce a structured day off for both agents using a staggered model. The two days with the lowest customer demand are <strong style={{color:"#0f172a"}}>{DAYS_FULL[demandRanking[0].day]}</strong> and <strong style={{color:"#0f172a"}}>{DAYS_FULL[demandRanking[1].day]}</strong>. Demand on {DAYS_FULL[demandRanking[0].day]} sits {((1-demandRanking[0].demand/avgDemand)*100).toFixed(0)}% below our weekly average — that's a significant and consistent dip.
+            With 6 agents running 3 shifts of 2, we can introduce a day-off rotation without ever dropping below 1 agent per shift. The two days with the lowest customer demand are <strong style={{color:"#0f172a"}}>{DAYS_FULL[demandRanking[0].day]}</strong> ({((1-demandRanking[0].demand/avgDemand)*100).toFixed(0)}% below weekly average) and <strong style={{color:"#0f172a"}}>{DAYS_FULL[demandRanking[1].day]}</strong> ({((1-demandRanking[1].demand/avgDemand)*100).toFixed(0)}% below average). These are the days where reducing from 2 agents to 1 on any given shift has the smallest impact on response times.
           </p>
 
           {/* The model */}
           <div style={{background:"#f8fafc",border:"1px solid #e2e8f0",borderRadius:10,padding:18,marginBottom:18}}>
-            <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>Proposed Schedule</h3>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
-              <div style={{background:"#ecfdf5",borderRadius:8,padding:14,borderLeft:"3px solid #059669"}}>
-                <div style={{fontSize:10,fontWeight:700,color:"#059669",letterSpacing:1,marginBottom:4}}>AGENT A</div>
-                <div style={{fontSize:13,fontWeight:600,color:"#0f172a",marginBottom:6}}>Off on {DAYS_FULL[demandRanking[0].day]}s</div>
-                <div style={{fontSize:11,color:"#64748b",lineHeight:1.6}}>Full day off on our lowest-demand day. Agent B covers solo.</div>
-              </div>
-              <div style={{background:"#f0fdfa",borderRadius:8,padding:14,borderLeft:"3px solid #0d9488"}}>
-                <div style={{fontSize:10,fontWeight:700,color:"#0d9488",letterSpacing:1,marginBottom:4}}>AGENT B</div>
-                <div style={{fontSize:13,fontWeight:600,color:"#0f172a",marginBottom:6}}>Off on {DAYS_FULL[demandRanking[1].day]}s</div>
-                <div style={{fontSize:11,color:"#64748b",lineHeight:1.6}}>Full day off on our second-lowest demand day. Agent A covers solo.</div>
-              </div>
-              <div style={{background:"#eff6ff",borderRadius:8,padding:14,borderLeft:"3px solid #2563eb"}}>
-                <div style={{fontSize:10,fontWeight:700,color:"#2563eb",letterSpacing:1,marginBottom:4}}>ALL OTHER DAYS</div>
-                <div style={{fontSize:13,fontWeight:600,color:"#0f172a",marginBottom:6}}>2 agents on duty</div>
-                <div style={{fontSize:11,color:"#64748b",lineHeight:1.6}}>Full coverage on the 5 higher-demand days. No change to current model.</div>
-              </div>
+            <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:12}}>Proposed Rotation</h3>
+            <p style={{fontSize:12,color:"#64748b",marginBottom:14}}>Stagger days off across the 6 agents so each person gets a regular weekly rest day, weighted towards our two lowest-demand days. No shift ever goes to zero coverage.</p>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10}}>
+              {SHIFTS.map((s,i)=>(
+                <div key={i} style={{background:s.accent,borderRadius:8,padding:14,borderLeft:`3px solid ${s.color}`}}>
+                  <div style={{fontSize:10,fontWeight:700,color:s.color,letterSpacing:1,marginBottom:4}}>{s.name.toUpperCase()}</div>
+                  <div style={{fontSize:12,fontWeight:600,color:"#0f172a",marginBottom:6}}>{s.range}</div>
+                  <div style={{fontSize:11,color:"#475569",lineHeight:1.7}}>
+                    Agent 1: off on {DAYS_FULL[demandRanking[0].day]}s<br/>
+                    Agent 2: off on {DAYS_FULL[demandRanking[1].day]}s
+                  </div>
+                  <div style={{fontSize:10,color:"#94a3b8",marginTop:6}}>→ Always 1 agent on duty this shift</div>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -581,39 +658,69 @@ export default function Report(){
             <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>Why this works</h3>
             <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
               {[
-                {icon:"✓",text:`${DAYS_FULL[demandRanking[0].day]} and ${DAYS_FULL[demandRanking[1].day]} have the lowest customer demand — we're not losing coverage when it matters most`,color:"#059669",bg:"#f0fdf4"},
-                {icon:"✓",text:"Both agents get a guaranteed weekly rest day, which helps with retention and burnout",color:"#059669",bg:"#f0fdf4"},
-                {icon:"✓",text:"We always have at least 1 agent on duty — no full blackout days",color:"#059669",bg:"#f0fdf4"},
-                {icon:"✓",text:"The 5 busiest days keep full 2-agent coverage unchanged",color:"#059669",bg:"#f0fdf4"},
+                `${DAYS_FULL[demandRanking[0].day]} and ${DAYS_FULL[demandRanking[1].day]} have the lowest customer demand — we're reducing coverage only when it matters least`,
+                "Every agent gets a guaranteed weekly rest day, which directly helps with retention and burnout prevention",
+                "Every shift always has at least 1 agent on duty — no full blackouts anywhere in the schedule",
+                "The 5 busiest days keep full 2-agent-per-shift coverage completely unchanged",
+                "Days off are spread across the week so we never have more than 1 agent off per shift on any given day",
+                "If demand patterns shift seasonally, we can rotate which days get the day-off slots without changing the structure",
               ].map((p,i)=>(
-                <div key={i} style={{background:p.bg,borderRadius:6,padding:"10px 12px",fontSize:11,color:p.color,display:"flex",gap:8,alignItems:"flex-start",lineHeight:1.6}}>
-                  <span style={{fontWeight:700,fontSize:14,flexShrink:0}}>{p.icon}</span>
-                  <span>{p.text}</span>
+                <div key={i} style={{background:"#f0fdf4",borderRadius:6,padding:"10px 12px",fontSize:11,color:"#059669",display:"flex",gap:8,alignItems:"flex-start",lineHeight:1.6}}>
+                  <span style={{fontWeight:700,fontSize:14,flexShrink:0}}>✓</span><span>{p}</span>
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* Impact on each shift */}
+          <div style={{background:"#f8fafc",border:"1px solid #e2e8f0",borderRadius:10,padding:18,marginBottom:18}}>
+            <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:10}}>Impact on Each Shift (on Day-Off Days)</h3>
+            <p style={{fontSize:11,color:"#94a3b8",marginBottom:12}}>What the solo agent on each shift would handle on the two proposed day-off days.</p>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
+              <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+                {["Shift","Hours","Day-Off Day","New Convos (solo)","Received (solo)","Total Demand (solo)"].map(h=>(
+                  <th key={h} style={{padding:"7px 10px",textAlign:h==="Shift"||h==="Hours"||h==="Day-Off Day"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
+                ))}
+              </tr></thead>
+              <tbody>
+                {SHIFTS.map(s=>{
+                  return[demandRanking[0],demandRanking[1]].map((dd,di)=>{
+                    const sd=shiftByDay.find(x=>x.day===dd.day);
+                    const shiftData=sd?.shifts.find(x=>x.name===s.name);
+                    return(
+                      <tr key={s.name+dd.day} style={{borderBottom:"1px solid #f1f5f9",background:di===0?"#f0fdf4":"#f0fdfa"}}>
+                        {di===0&&<td rowSpan={2} style={{padding:"8px 10px",fontWeight:600,color:s.color,borderRight:"1px solid #e2e8f0",verticalAlign:"top"}}>{s.name}</td>}
+                        {di===0&&<td rowSpan={2} style={{padding:"8px 10px",color:"#64748b",fontSize:10,borderRight:"1px solid #e2e8f0",verticalAlign:"top"}}>{s.range}</td>}
+                        <td style={{padding:"8px 10px",fontWeight:600,color:"#0f172a"}}>{DAYS_FULL[dd.day]}</td>
+                        <td style={{padding:"8px 10px",textAlign:"right",color:"#7c3aed"}}>{shiftData?.newConvos}</td>
+                        <td style={{padding:"8px 10px",textAlign:"right",color:"#2563eb"}}>{shiftData?.received}</td>
+                        <td style={{padding:"8px 10px",textAlign:"right",fontWeight:700,color:"#0f172a"}}>{fmt(shiftData?.demand||0)}</td>
+                      </tr>
+                    );
+                  });
+                })}
+              </tbody>
+            </table>
           </div>
 
           {/* What to watch */}
           <div style={{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:8,padding:14}}>
             <h4 style={{fontSize:12,fontWeight:700,color:"#92400e",marginBottom:6}}>What to monitor after rollout</h4>
             <div style={{fontSize:11,lineHeight:1.8,color:"#78350f"}}>
-              Even on the quietest days, the 12 AM – 6 AM Manila window (customer daytime) still sees meaningful new conversation volume. On solo-agent days, keep an eye on first response time during this window. If FRT starts slipping beyond our targets, we can look at introducing a dead-zone break model instead — where agents only take time off during the 1 PM – 8 PM quiet window rather than a full 24 hours. That's the fallback if a full day off creates too much pressure on the solo agent.
+              The Shift 1 (Graveyard) agents will feel the solo days most — that's when customer demand peaks. I'll be tracking first response time and CSAT specifically during the 12 AM – 8 AM window on {DAYS_FULL[demandRanking[0].day]}s and {DAYS_FULL[demandRanking[1].day]}s. If FRT starts slipping on those solo shifts, we can look at restructuring — either moving the day off to a different day, or switching to a half-day model where the off agent comes in just for the peak hours.
             </div>
           </div>
         </div>
 
-        {/* Data backing */}
+        {/* Supporting data */}
         <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:18}}>
           <h3 style={{fontSize:13,fontWeight:700,color:"#0f172a",marginBottom:12}}>Supporting Data — Demand Ranking</h3>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:11}}>
-            <thead>
-              <tr style={{borderBottom:"2px solid #e2e8f0"}}>
-                {["Rank","Day","New Convos","Received","Total Demand","vs Weekly Avg"].map(h=>(
-                  <th key={h} style={{padding:"8px 10px",textAlign:h==="Day"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
-                ))}
-              </tr>
-            </thead>
+            <thead><tr style={{borderBottom:"2px solid #e2e8f0"}}>
+              {["Rank","Day","New Convos","Received","Total Demand","vs Weekly Avg"].map(h=>(
+                <th key={h} style={{padding:"8px 10px",textAlign:h==="Day"?"left":"right",color:"#94a3b8",fontWeight:600,fontSize:9,textTransform:"uppercase",letterSpacing:1}}>{h}</th>
+              ))}
+            </tr></thead>
             <tbody>
               {demandRanking.map((d,i)=>{
                 const diff=((d.demand/avgDemand-1)*100).toFixed(1);
@@ -633,10 +740,9 @@ export default function Report(){
         </div>
       </div>)}
 
-      {/* Footer */}
       <div style={{marginTop:28,paddingTop:14,borderTop:"1px solid #e2e8f0",fontSize:10,color:"#cbd5e1",display:"flex",justifyContent:"space-between"}}>
-        <span>Data source: Intercom · Manila timezone (UTC+8) · 168 hourly data points</span>
-        <span>Metrics: New Conversations · Messages Received · Messages Sent · Agent Closed Conversations</span>
+        <span>Data: Intercom · Manila timezone (UTC+8) · 6 agents × 3 shifts × 8hrs</span>
+        <span>New Conversations · Messages Received · Messages Sent · Agent Closed Conversations</span>
       </div>
     </div>
   );

@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh repo create:*)",
+      "Bash(gh auth status:*)",
+      "Bash(GH_TOKEN=hp_xuNlTteSNGJRG91HOyNHFRIo101XGm2YpC gh repo create ardinl4s/cx-obs --public)",
+      "Bash(git -C /Users/elza/Downloads/cx-hours init:*)",
+      "Bash(git -C /Users/elza/Downloads/cx-hours remote add origin https://github.com/ardinl4s/cx-obs.git)",
+      "Bash(npm install:*)",
+      "Bash(npm run build:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(ls:*)"
+    ]
+  }
+}
